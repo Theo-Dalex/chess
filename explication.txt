@@ -1,0 +1,134 @@
+================================================================
+ARCHITECTURE DE L'IA - AlphaZero simplifié
+================================================================
+
+VUE D'ENSEMBLE
+--------------
+
+Board State (chess.Board)
+        │
+        ▼
+   [ Encoder ]          18 plans binaires 8x8
+        │
+        ▼
+   [ ChessNet ]         Réseau de neurones
+        │
+   ┌────┴────┐
+   ▼         ▼
+[Policy]  [Value]
+4096 coups  [-1, +1]
+        │
+        ▼
+   [ MCTS ]             Guide la recherche avec le réseau
+        │
+        ▼
+   Meilleur coup
+
+
+================================================================
+1. L'ENCODEUR (18 x 8 x 8)
+================================================================
+
+Le plateau est converti en 18 images binaires de 8x8 pixels :
+
+    Plans 0-5  : pièces blanches  (Pion, Cavalier, Fou, Tour, Dame, Roi)
+    Plans 6-11 : pièces noires    (même ordre)
+    Plan  12   : trait (1 = blancs jouent)
+    Plan  13   : case en-passant
+    Plans 14-17: droits de roque  (WK, WQ, BK, BQ)
+
+Chaque case vaut 1.0 si la pièce est présente, 0.0 sinon.
+
+
+================================================================
+2. CHESSNET — LE RÉSEAU
+================================================================
+
+Input (18, 8, 8)
+      │
+  ┌───▼───┐
+  │ Stem  │   Conv2d 3x3  →  64 canaux + BatchNorm + ReLU
+  └───┬───┘
+      │
+  ┌───▼───┐
+  │  x6   │   Residual Blocks
+  │       │     Conv 3x3 → BN → ReLU
+  │ResNet │     Conv 3x3 → BN
+  │       │     + skip connection → ReLU
+  └───┬───┘
+      │
+  ┌───┴───────────────┐
+  │                   │
+  ▼                   ▼
+Policy Head        Value Head
+Conv 1x1 (2ch)     Conv 1x1 (1ch)
+→ Flatten          → Flatten
+→ Linear(4096)     → Linear(64) → ReLU
+                   → Linear(1)  → Tanh
+
+- Policy : logits sur les 4096 combinaisons (case_départ x case_arrivée).
+           Après softmax + masque des coups illégaux
+           → probabilité de chaque coup.
+
+- Value  : score entre -1 et +1.
+           +1 = les blancs gagnent, -1 = les noirs gagnent.
+
+Les ResBlocks sont la clé : ils permettent d'entraîner un réseau
+profond sans que le gradient disparaisse (vanishing gradient),
+grâce au skip connection x + F(x).
+
+
+================================================================
+3. MCTS — LA RECHERCHE
+================================================================
+
+Le réseau seul ne suffit pas. Le MCTS simule des parties pour
+raffiner les probabilités :
+
+    Pour chaque simulation :
+      1. Sélection   → descendre l'arbre en choisissant le nœud
+                       avec le meilleur score UCB
+      2. Expansion   → évaluer la position avec le réseau
+                       (policy + value)
+      3. Backup      → propager la valeur remontée dans tous
+                       les nœuds parents
+
+    Score UCB = Q(s,a) + c x P(s,a) x sqrt(N(parent)) / (1 + N(enfant))
+                 ↑                        ↑
+              exploitation             exploration
+
+Après 100 simulations, on choisit le coup le plus visité.
+
+
+================================================================
+4. L'ENTRAÎNEMENT (self-play)
+================================================================
+
+Modèle actuel
+     │
+     ▼
+Parties contre lui-même  →  (position, coups MCTS, résultat)
+     │
+     ▼
+Loss = Policy loss (cross-entropy)  +  Value loss (MSE)
+     │
+     ▼
+Modèle amélioré  →  recommence
+
+C'est exactement ce qu'a fait DeepMind avec AlphaGo Zero / AlphaZero,
+mais en beaucoup plus petit.
+(Eux utilisaient 20-80 ResBlocks, 256 canaux, des milliers de GPU.)
+
+
+================================================================
+FICHIERS DU PROJET
+================================================================
+
+main.py          → plateau Pygame + intégration IA
+train.py         → boucle d'entraînement self-play
+ai/encoder.py    → board → tensor (18x8x8)
+ai/model.py      → ChessNet (ResNet dual-head)
+ai/mcts.py       → Monte Carlo Tree Search
+ai/agent.py      → thread background + poll
+
+================================================================
